@@ -106,11 +106,17 @@
         border-radius: 12px; pointer-events: none;
       }
 
-      /* ---------- step 1: landing ---------- */
-      .landing-emoji { font-size: 58px; text-align: center; display: block; animation: bob 2.6s ease-in-out infinite; }
-      @keyframes bob { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
-      .landing h1 { font-size: 34px; line-height: 1.25; margin-top: 16px; }
+      /* ---------- step 1: landing (gift) ---------- */
+      .gift-big {
+        font-size: 104px; text-align: center; display: block; line-height: 1.1;
+        animation: bob 2.6s ease-in-out infinite;
+        filter: drop-shadow(0 14px 26px rgba(217,164,65,.45));
+      }
+      @keyframes bob { 0%,100% { transform: translateY(0) rotate(-2deg); } 50% { transform: translateY(-10px) rotate(2deg); } }
+      .landing h1 { font-size: 34px; line-height: 1.25; margin-top: 14px; }
       .landing .script { display: block; font-size: 30px; margin-top: 10px; }
+      .gift-btn { font-size: 19px; padding: 16px 42px; animation: giftPulse 2.2s ease-in-out infinite; }
+      @keyframes giftPulse { 0%,100% { box-shadow: 0 10px 26px rgba(217,164,65,.35), inset 0 1px 0 rgba(255,255,255,.5); } 50% { box-shadow: 0 10px 34px rgba(217,164,65,.65), 0 0 22px rgba(243,210,122,.45), inset 0 1px 0 rgba(255,255,255,.5); } }
 
       /* ---------- step 2: countdown ---------- */
       .count-stage { min-height: 62vh; display: grid; place-items: center; text-align: center; }
@@ -300,18 +306,18 @@
     <div class="wrap">
       <div class="progress" id="progress" aria-hidden="true"></div>
 
-      <!-- 1 · LANDING -->
+      <!-- 1 · LANDING : GIFT -->
       <section class="step landing active" data-step="1">
         <p class="kicker">Sirf Aap Ke Liye</p>
         <div class="card gold-frame">
-          <span class="landing-emoji">🎂</span>
-          <h1>Ek Khaas Shakhs<br />Ke Liye</h1>
-          <span class="script">Meri Jaan ke liye, ek khaas surprise…</span>
+          <span class="gift-big" aria-hidden="true">🎁</span>
+          <h1>Aap Ke Liye<br />Ek Surprise Hai 🎁</h1>
+          <span class="script">Meri Jaan ke liye, ek khaas tohfa…</span>
           <p class="lead">Ek jadoo bhara safar sirf aap ke liye tayyar hai… Har qadam par ek naya surprise aap ka intezaar kar raha hai.</p>
           <p class="lead" style="margin-top:16px; color:var(--gold-light); font-size:15.5px; letter-spacing:.04em;">Sonu ke liye, pyaar ke sath 💛</p>
-          <button class="btn" data-next="2">✨ Safar Shuru Karein</button>
+          <button class="btn gift-btn" id="giftBtn" data-next="2">🎁 Surprise Kholiye</button>
         </div>
-        <p class="next-hint">Taiyaar hain? Pehla surprise aap ke intezaar mein hai…</p>
+        <p class="next-hint">Tohfa kholiye — aur surprise aap ke samne…</p>
       </section>
 
       <!-- 2 · COUNTDOWN -->
@@ -749,32 +755,107 @@
         var musicBtn = document.getElementById("musicBtn");
         var song = document.getElementById("bgSong");
         var songPlaying = false;
+        var userPaused = false;
+
+        /* Some builds inline the mp3 as a data: URI, which several mobile
+           webviews refuse to play directly. Convert it to a Blob URL up
+           front — same bytes, but every browser can play it. */
+        function dataUriToBlobUrl(dataUri) {
+          try {
+            var comma = dataUri.indexOf(",");
+            if (comma < 0) return null;
+            var head = dataUri.slice(0, comma);
+            var mime = "audio/mpeg";
+            var m = head.match(/data:([^;,]+)/);
+            if (m) mime = m[1];
+            var bin = atob(dataUri.slice(comma + 1));
+            var chunks = [];
+            var CH = 32768;
+            for (var i = 0; i < bin.length; i += CH) {
+              var slice = bin.slice(i, i + CH);
+              var bytes = new Uint8Array(slice.length);
+              for (var j = 0; j < slice.length; j++) bytes[j] = slice.charCodeAt(j);
+              chunks.push(bytes);
+            }
+            return URL.createObjectURL(new Blob(chunks, { type: mime }));
+          } catch (e) { return null; }
+        }
+        var blobFallbackTried = false;
+        function applyBlobFallback() {
+          if (!song || blobFallbackTried) return false;
+          var src = song.getAttribute("src") || "";
+          if (src.indexOf("data:") !== 0) return false;
+          blobFallbackTried = true;
+          var url = dataUriToBlobUrl(src);
+          if (!url) return false;
+          song.src = url;
+          song.load();
+          return true;
+        }
         if (song) {
           song.volume = 0.35;
           song.loop = true;
+          applyBlobFallback();
         }
+
         function updateMusicBtn() {
           musicBtn.textContent = songPlaying ? "🔊" : "🎵";
           musicBtn.classList.toggle("playing", songPlaying);
         }
+
+        /* If play() is rejected (autoplay policy, webview quirk), keep
+           retrying on the next user interaction anywhere until the song
+           is genuinely playing. Retries stop the moment it plays, and
+           never override a pause the user chose with the music button. */
+        var retryArmed = false;
+        var RETRY_EVENTS = ["pointerdown", "touchend", "click", "keydown"];
+        function armRetry() {
+          if (retryArmed) return;
+          retryArmed = true;
+          RETRY_EVENTS.forEach(function (ev) { window.addEventListener(ev, retryPlay, true); });
+        }
+        function disarmRetry() {
+          if (!retryArmed) return;
+          retryArmed = false;
+          RETRY_EVENTS.forEach(function (ev) { window.removeEventListener(ev, retryPlay, true); });
+        }
+        function retryPlay() {
+          if (!song || userPaused || !song.paused) return;
+          tryPlay();
+        }
+        function tryPlay() {
+          if (!song) return;
+          try {
+            var p = song.play();
+            if (p && p.catch) p.catch(function () { armRetry(); });
+          } catch (e) { armRetry(); }
+        }
         function startSong() {
           if (!song) return;
-          if (song.paused) {
-            var p = song.play();
-            if (p && p.catch) p.catch(function () {});
-          }
-          songPlaying = true;
-          updateMusicBtn();
+          userPaused = false;
+          if (song.paused) { tryPlay(); armRetry(); }
         }
         function pauseSong() {
           if (!song) return;
+          userPaused = true;
+          disarmRetry();
           song.pause();
           songPlaying = false;
           updateMusicBtn();
         }
         if (song) {
+          song.addEventListener("playing", function () {
+            songPlaying = true;
+            disarmRetry();
+            updateMusicBtn();
+          });
           song.addEventListener("play", function () { songPlaying = true; updateMusicBtn(); });
           song.addEventListener("pause", function () { songPlaying = false; updateMusicBtn(); });
+          song.addEventListener("error", function () {
+            /* data-URI playback failed outright: switch to the Blob URL
+               copy and try once more. */
+            if (applyBlobFallback() && !userPaused) { tryPlay(); armRetry(); }
+          }, true);
         }
         musicBtn.addEventListener("click", function () {
           if (!song) return;
@@ -782,7 +863,12 @@
           else pauseSong();
         });
 
-        /* ---------- song starts on the very first tap of the landing page ---------- */
+        /* The gift tap itself starts the song, synchronously inside the
+           click gesture, so browsers accept it as user-initiated. */
+        var giftBtn = document.getElementById("giftBtn");
+        if (giftBtn) giftBtn.addEventListener("click", function () { startSong(); });
+
+        /* ---------- any first tap on the landing page also starts the song ---------- */
         var landingStep = sections[1];
         var landingTouched = false;
         function onLandingFirstTap() {
